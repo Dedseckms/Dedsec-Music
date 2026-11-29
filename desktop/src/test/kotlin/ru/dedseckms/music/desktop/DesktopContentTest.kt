@@ -256,4 +256,69 @@ class DesktopContentTest {
         } finally { c.close() }
     }
 
+    @Test fun manualNextKeepsPreparedQueueIdentityAndInvalidatesOnlyThePendingStart() {
+        val c = controller()
+        try {
+            c.play(listOf(clean, clean.copy(id = "next")))
+            val epoch = field(c, "queueEpoch").getLong(c)
+            val previous = field(c, "playJob").get(c) as Job
+            c.skip(true)
+            assertEquals(epoch, field(c, "queueEpoch").getLong(c))
+            assertTrue(previous.isCancelled); assertEquals("next", c.state.value.now?.id)
+            DesktopController::class.java.getDeclaredMethod("onCrossfaded", String::class.java).apply { isAccessible = true }.invoke(c, "${epoch}:0")
+            DesktopController::class.java.getDeclaredMethod("onEnded").apply { isAccessible = true }.invoke(c)
+            assertEquals("next", c.state.value.now?.id); assertFalse(c.state.value.ended)
+            c.play(listOf(clean))
+            assertNotEquals(epoch, field(c, "queueEpoch").getLong(c))
+        } finally { c.close() }
+    }
+    @Test fun aheadWaveRefillAppendsOnceWithoutChangingSelectedOccurrenceAndRejectsCancelledResult() = runBlocking {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            val received = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val requestBody = java.util.concurrent.atomic.AtomicReference<org.json.JSONObject>()
+            val secondReceived = java.util.concurrent.CountDownLatch(1)
+            val secondRelease = java.util.concurrent.CountDownLatch(1)
+            val requests = java.util.concurrent.atomic.AtomicInteger()
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    if (request.path == "/auth/login") return okhttp3.mockwebserver.MockResponse().setBody("""{"token":"wave"}""")
+                    requestBody.set(org.json.JSONObject(request.body.readUtf8())); received.countDown()
+                    if (requests.incrementAndGet() == 1) release.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                    else { secondReceived.countDown(); secondRelease.await(3, java.util.concurrent.TimeUnit.SECONDS) }
+                    return okhttp3.mockwebserver.MockResponse().setBody("""{"songs":[{"id":"tail","title":"Tail","artist":"Artist","explicitStatus":"clean"},{"id":"new1","title":"New","artist":"Artist","explicitStatus":"clean"},{"id":"new2","title":"New","artist":"Artist","explicitStatus":"clean"},{"id":"new3","title":"New","artist":"Artist","explicitStatus":"clean"},{"id":"new4","title":"New","artist":"Artist","explicitStatus":"clean"}],"analysis":{}}""")
+                }
+            }
+            val dispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+            val c = DesktopController(CoroutineScope(SupervisorJob() + dispatcher), DesktopPreferences(temp.newFolder().toPath()))
+            try {
+                val credentials = Credentials(server.url("/").toString(), "listener", "fixture")
+                field(c, "api").set(c, NavApi(credentials, allowLocalHttpForTests = true))
+                field(c, "profile").set(c, ProfileApi(credentials, allowLocalHttpForTests = true))
+                field(c, "store").set(c, DesktopStore(credentials, temp.newFolder().toPath()))
+                val initial = listOf(clean, clean.copy(id = "current"), clean.copy(id = "tail"))
+                c.queue.set(initial, 1)
+                state(c).value = DesktopState(loggedIn = true, wave = true, now = initial[1], queue = initial, cursor = 1)
+                val epoch = field(c, "queueEpoch").getLong(c)
+                val refill = DesktopController::class.java.getDeclaredMethod("refillWave", Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+                refill.invoke(c, false); refill.invoke(c, false)
+                assertTrue(received.await(3, java.util.concurrent.TimeUnit.SECONDS)); assertEquals(2, server.requestCount)
+                assertEquals(setOf("clean", "current", "tail"), requestBody.get().getJSONArray("excludeIds").let { a -> (0 until a.length()).map(a::getString).toSet() })
+                release.countDown()
+                withTimeout(4000) { while (c.state.value.queue.size != 7) delay(20) }
+                assertEquals("current", c.state.value.now?.id); assertEquals(1, c.state.value.cursor)
+                assertEquals(epoch, field(c, "queueEpoch").getLong(c)); assertEquals(initial, c.state.value.queue.take(3))
+                assertEquals(7, c.state.value.queue.map(Song::id).toSet().size)
+                c.queue.select(6)
+                state(c).value = c.state.value.copy(now = c.queue.current, cursor = 6)
+                refill.invoke(c, false)
+                assertTrue(secondReceived.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                c.childMode(true)
+                secondRelease.countDown(); delay(100)
+                assertTrue(c.state.value.queue.isEmpty()); assertFalse(c.state.value.wave)
+                refill.invoke(c, true); delay(50); assertEquals(3, server.requestCount)
+            } finally { release.countDown(); secondRelease.countDown(); c.close(); dispatcher.close() }
+        }
+    }
+
 }

@@ -24,6 +24,15 @@ class DesktopLogicTest {
         val q = QueueState(); q.set(listOf(Song("a", "A", "Artist"), Song("b", "B", "Artist"), Song("a", "A", "Artist")), 2)
         q.shuffle(Random(1)); assertEquals(2, q.order.first()); assertEquals(setOf(0, 1, 2), q.order.toSet())
     }
+    @Test fun appendedWaveTracksKeepCurrentAndExistingShuffledOccurrences() {
+        val queue = QueueState(); val initial = (0..6).map { Song("$it", "Track", "Artist") }
+        queue.set(initial, 4); queue.shuffle(Random(42))
+        val before = queue.order.toList(); val cursor = queue.cursor; val current = queue.current
+        queue.append(listOf(Song("new", "New", "Artist")))
+        assertEquals(before, queue.order.take(before.size)); assertEquals(cursor, queue.cursor)
+        assertEquals(current, queue.current); assertEquals(7, queue.order.last())
+        queue.select(before.lastIndex); assertTrue(queue.move(true, false)); assertEquals("new", queue.current?.id)
+    }
     @Test fun versionsAreComparedNumericallyAndMalformedVersionsAreRejected() {
         assertTrue(UpdateClient.newer("0.10.0", "0.9.9")); assertFalse(UpdateClient.newer("0.1.0", "0.1.0"))
         assertFails { UpdateClient.newer("../../evil", "0.1.0") }

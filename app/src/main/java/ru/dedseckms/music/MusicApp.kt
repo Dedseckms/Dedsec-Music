@@ -6,6 +6,7 @@ import ru.dedseckms.music.data.LocalStore
 import ru.dedseckms.music.data.NavApi
 
 class MusicApp : Application() {
+    val audioPreloadCache by lazy { ru.dedseckms.music.playback.AudioPreloadCache(this) }
     val playRequests = ru.dedseckms.music.data.PlayRequests()
     val accountChanges = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val contentRatingChanges = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, ru.dedseckms.music.data.Song>>(extraBufferCapacity = 16)

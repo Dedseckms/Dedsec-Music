@@ -43,6 +43,7 @@ class DesktopController(val scope: CoroutineScope, private val preferences: Desk
     val queue = QueueState()
     val audio = DesktopAudio(scope, ::onEnded, advanced = ::onCrossfaded)
     private var queueEpoch = 0L
+    private var playRevision = 0L
     private var prepareJob: Job? = null
     private var api: NavApi? = null
     private var profile: ProfileApi? = null
@@ -63,8 +64,10 @@ class DesktopController(val scope: CoroutineScope, private val preferences: Desk
     private val accountTasks = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
     private val authLock = kotlinx.coroutines.sync.Mutex()
     private var mixJob: Job? = null
+    private var waveRefillJob: Job? = null
+    private var waveRefillAttempt: Triple<Long, Int, Int>? = null
     private var mixRevision = 0L
-    private fun invalidateMix() { mixRevision++; mixJob?.cancel(); mixJob = null }
+    private fun invalidateMix() { mixRevision++; mixJob?.cancel(); mixJob = null; waveRefillJob?.cancel(); waveRefillJob = null }
     private fun cancelSession() { queueSaveJob?.cancel(); queueSaveJob = null; downloadJob?.cancel(); downloadJob = null; downloadQueue.clear(); queueEpoch++; prepareJob?.cancel(); importSession?.close(); importSession = null; accountTasks.forEach(Job::cancel); accountTasks.clear(); pageJob?.cancel(); searchJob?.cancel(); playJob?.cancel(); invalidateMix(); audio.stop() }
     private fun track(job: Job): Job { accountTasks += job; job.invokeOnCompletion { accountTasks.remove(job) }; return job }
     private var pageJob: Job? = null
@@ -342,21 +345,30 @@ class DesktopController(val scope: CoroutineScope, private val preferences: Desk
     private fun playCurrent() {
         val song = queue.current?.let(::canonicalSong) ?: return; val nav = api ?: return; val local = store ?: return
         if (!allowed(song)) { audio.stop(); notice(ContentPolicy.BLOCKED_MESSAGE); return }
-        val epoch = ++queueEpoch; val revision = generation
-        playJob?.cancel(); prepareJob?.cancel(); audio.stop(preservePrepared = true); recorded = ""
+        val epoch = queueEpoch; val revision = generation; val request = ++playRevision
+        val key = "$epoch:${queue.order[queue.cursor]}"
+        playJob?.cancel(); prepareJob?.cancel(); recorded = ""
         mutable.update { it.copy(now = song, queue = queue.order.map(queue.songs::get), cursor = queue.cursor, ended = false) }
         playJob = scope.launch {
             try {
+                currentCoroutineContext().ensureActive()
+                if (epoch != queueEpoch || revision != generation || request != playRevision || !allowed(song)) return@launch
+                if (audio.startPrepared(key)) {
+                    if (epoch == queueEpoch && revision == generation && request == playRevision && allowed(song)) prepareNext()
+                    return@launch
+                }
+                audio.stop(preservePrepared = true)
                 val uri = withContext(Dispatchers.IO) { local.audio(song).takeIf(Files::isRegularFile)?.toUri()?.toString() ?: nav.stream(song) }
                 currentCoroutineContext().ensureActive()
-                if (epoch != queueEpoch || revision != generation || !allowed(song)) return@launch
-                audio.start(uri, "$epoch:${queue.order[queue.cursor]}")
+                if (epoch != queueEpoch || revision != generation || request != playRevision || !allowed(song)) return@launch
+                audio.start(uri, key)
                 prepareNext()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { notice(failure(e)) }
         }
     }
     private fun prepareNext() {
+        refillWave()
         prepareJob?.cancel()
         if (state.value.repeatOne) { audio.clearNext(); return }
         val position = if (queue.cursor + 1 < queue.order.size) queue.cursor + 1 else if (state.value.repeat && !state.value.wave && queue.order.size > 1) 0 else -1
@@ -376,6 +388,7 @@ class DesktopController(val scope: CoroutineScope, private val preferences: Desk
         })
     }
     private fun onCrossfaded(key: String) {
+        if (playJob?.isActive == true) return
         val parts = key.split(':')
         if (parts.size != 2 || parts[0].toLongOrNull() != queueEpoch) return
         val index = parts[1].toIntOrNull() ?: return
@@ -387,10 +400,11 @@ class DesktopController(val scope: CoroutineScope, private val preferences: Desk
         prepareNext()
     }
     private fun onEnded() {
+        if (playJob?.isActive == true) return
         if (state.value.now?.let(::allowed) != true) return
         if (state.value.repeatOne) playCurrent()
         else if (queue.move(true, state.value.repeat && !state.value.wave)) playCurrent()
-        else if (state.value.wave) { mutable.update { it.copy(ended = true) }; wave(keep = true) }
+        else if (state.value.wave) { mutable.update { it.copy(ended = true) }; refillWave(force = true) }
         else mutable.update { it.copy(ended = true) }
     }
     fun toggle() { if (state.value.now?.let(::allowed) != true) return; invalidateMix(); if (state.value.ended || audio.state.value.error) playCurrent() else audio.toggle() }
@@ -438,6 +452,36 @@ class DesktopController(val scope: CoroutineScope, private val preferences: Desk
             catch (e: Exception) { if (revision == generation && mixToken == mixRevision) notice(failure(e)) }
             finally { if (revision == generation && (mixToken == mixRevision || mixJob == null)) mutable.update { it.copy(busy = false) } }
         }
+    }
+    /** Refill once near the tail; retain the selected occurrence and the decoder's prepared key. */
+    private fun refillWave(force: Boolean = false) {
+        val current = state.value
+        if (!current.wave || waveRefillJob?.isActive == true || mixJob?.isActive == true) return
+        if (!force && queue.order.size - queue.cursor - 1 > 3) return
+        val service = profile ?: return; val local = store ?: return
+        val attempt = Triple(queueEpoch, queue.songs.size, queue.cursor)
+        if (!force && waveRefillAttempt == attempt) return
+        waveRefillAttempt = attempt
+        val epoch = queueEpoch; val revision = generation; val mix = mixRevision
+        val mood = current.mood; val mode = current.mode; val childMode = current.childMode
+        val exclude = queue.songs.map(Song::id).distinct()
+        waveRefillJob = track(scope.launch {
+            try {
+                val result = service.await { radio(mode, mood, local.history(), exclude = exclude, childMode = childMode) }
+                currentCoroutineContext().ensureActive()
+                if (epoch != queueEpoch || revision != generation || mix != mixRevision || !state.value.wave ||
+                    mood != state.value.mood || mode != state.value.mode || childMode != state.value.childMode) return@launch
+                val known = queue.songs.mapTo(hashSetOf(), Song::id)
+                val added = result.songs.map(::canonicalSong).filter { allowed(it) && known.add(it.id) }
+                waveRefillJob = null
+                if (added.isEmpty()) { if (state.value.ended) notice(result.emptyMessage()); return@launch }
+                queue.append(added)
+                mutable.update { it.copy(queue = queue.order.map(queue.songs::get)) }
+                if (state.value.ended && queue.move(true, false)) playCurrent()
+                else prepareNext()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (epoch == queueEpoch && revision == generation && mix == mixRevision && state.value.ended) notice(failure(e)) }
+        })
     }
     fun favorite(song: Song) = action(false) { nav ->
         val revision = generation; val enabled = state.value.favorites.none { it.id == song.id }; nav.await { setFavorite(song.id, enabled) }

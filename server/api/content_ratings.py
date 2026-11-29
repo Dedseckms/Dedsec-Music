@@ -67,10 +67,12 @@ class Store:
                 if batch:
                     for row in db.execute('SELECT song,library,path,bytes,mtime,device,inode,status FROM ratings WHERE song IN ('+','.join('?' for _ in batch)+')',batch):rows[row[0]]=row
                     for row in db.execute('SELECT song,library,path,bytes,mtime,device,inode,status FROM overrides WHERE song IN ('+','.join('?' for _ in batch)+')',batch):overrides[row[0]]=row
+        signatures=self.catalog.identities({key:song for key,song in songs.items()
+            if key in rows or key in overrides or status(song.get('explicit_status',''))=='clean'})
         for key,song in songs.items():
             native=status(song.get('explicit_status',''))
             row=rows.get(key);override=overrides.get(key);overlay='';manual=''
-            signature=self.signature(song) if row or override or native=='clean' else None
+            signature=signatures.get(key)
             if native=='clean' and signature is None:native=''
             if row and tuple(row[1:7])==signature:overlay=status(row[7])
             if override and tuple(override[1:7])==signature:manual=status(override[7])

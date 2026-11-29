@@ -87,6 +87,34 @@ class RatingsTests(unittest.TestCase):
             with self.assertRaises(profile.ProfileError):ratings.request_ids(body)
         self.assertEqual(ratings.request_ids({'ids':[]}),[])
 
+    def test_bulk_identity_matches_cas_and_rejects_same_metadata_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);catalog,store=self.fixture(root)
+            song=catalog.entries('u',['a'])['a'];original=store.signature(song)
+            self.assertEqual(catalog.identities({'a':song})['a'],original)
+            store.put_verified(song,'123','explicit',original)
+            with patch.object(store,'signature',side_effect=AssertionError('No per-file resolve in enrichment')):
+                self.assertEqual(store.query('u',{'ids':['a']})['ratings'],{'a':'explicit'})
+            path=root/'music/a.mp3';replacement=path.with_suffix('.replacement')
+            replacement.write_bytes(path.read_bytes());os.utime(replacement,ns=(original[3],original[3]))
+            replacement.replace(path)
+            self.assertNotEqual(catalog.identities({'a':song})['a'],original)
+            self.assertEqual(store.query('u',{'ids':['a']}),{'ratings':{},'overrides':{}})
+            with self.assertRaises(ValueError):store.put_verified(song,'123','clean',original)
+
+    @unittest.skipUnless(os.name=='posix','POSIX descriptor and symlink checks')
+    def test_bulk_identity_rejects_symlink_file_and_parent_without_stale_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);catalog,store=self.fixture(root)
+            song=catalog.entries('u',['a'])['a'];store.put_verified(song,'123','clean',store.signature(song))
+            path=root/'music/a.mp3';target=root/'saved.mp3';path.rename(target);path.symlink_to(target)
+            self.assertEqual(catalog.identities({'a':song}),{})
+            self.assertEqual(store.query('u',{'ids':['a']}),{'ratings':{},'overrides':{}})
+            path.unlink();target.rename(path)
+            folder=root/'music';saved=root/'original';folder.rename(saved);folder.symlink_to(saved,target_is_directory=True)
+            self.assertEqual(catalog.identities({'a':song}),{})
+            self.assertEqual(store.query('u',{'ids':['a']}),{'ratings':{},'overrides':{}})
+
     def test_manual_clean_wins_native_explicit_and_provider_cannot_replace_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);catalog,store=self.fixture(root)
