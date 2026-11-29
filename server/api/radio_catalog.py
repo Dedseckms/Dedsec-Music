@@ -98,7 +98,25 @@ class Catalog:
 
     def physicals(self,songs):
         """Fresh one-stat lookups sharing verified parent descriptors; never follow file symlinks."""
-        if os.name!='posix':return {key:value for key,song in songs.items() if (value:=self.physical(song)) is not None}
+        return {key:(path,info.st_size,info.st_mtime_ns) for key,(path,info) in self._physical_rows(songs).items()}
+
+    def identities(self,songs):
+        """Fresh device/inode identities for ratings, using the same checked parent descriptors."""
+        return {key:(str(songs[key]['library_id']),songs[key]['path'],info.st_size,info.st_mtime_ns,info.st_dev,info.st_ino)
+                for key,(_,info) in self._physical_rows(songs).items()}
+
+    def _physical_rows(self,songs):
+        if os.name!='posix':
+            result={}
+            for key,song in songs.items():
+                physical=self.physical(song)
+                if physical is None:continue
+                path,size,mtime=physical
+                try:
+                    info=path.lstat()
+                    if stat.S_ISREG(info.st_mode) and (info.st_size,info.st_mtime_ns)==(size,mtime):result[key]=(path,info)
+                except OSError:continue
+            return result
         groups={};result={}
         for key,song in songs.items():
             root=self.roots.get(str(song['library_id']));value=song.get('path')
@@ -115,7 +133,7 @@ class Catalog:
                     for key,relative in items:
                         try:
                             info=os.stat(relative.name,dir_fd=descriptor,follow_symlinks=False)
-                            if stat.S_ISREG(info.st_mode):result[key]=(root/relative,info.st_size,info.st_mtime_ns)
+                            if stat.S_ISREG(info.st_mode):result[key]=(root/relative,info)
                         except OSError:continue
                 finally:os.close(descriptor)
             except OSError:continue

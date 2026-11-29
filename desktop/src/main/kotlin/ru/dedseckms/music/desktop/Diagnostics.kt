@@ -118,14 +118,19 @@ fun audioSmoke() = runBlocking {
             check(advanced.size == 1) { "Crossfade advanced the queue more than once" }
             player.prepareNext("third", uri)
             while (!player.state.value.prepared) delay(50)
-            player.stop(preservePrepared = true); player.start(uri, "third")
+            check(!player.startPrepared("wrong-queue:third")) { "Prepared audio escaped its queue key" }
+            check(player.startPrepared("third")) { "Manual skip reopened instead of reusing the prepared decoder" }
             while (!player.state.value.playing || player.state.value.position < 100) delay(25)
             check(player.state.value.position < 2000) { "Manual skip did not rewind the prepared track" }
             player.seek(5000)
             while (player.state.value.position < 4800) delay(25)
             check(!player.state.value.crossfading && !player.state.value.error) { "Seek after handoff failed" }
+            player.prepareNext("fourth", uri)
+            check(player.startPrepared("fourth")) { "An in-flight next decoder was reopened instead of reused" }
+            while (!player.state.value.playing || player.state.value.position < 100) delay(25)
             player.stop(); delay(200)
             check(!player.state.value.playing && !player.state.value.prepared) { "Stop retained playback" }
+            check(!player.startPrepared("third")) { "Stop allowed a revoked decoder to resume" }
         }
         println("VLC smoke OK: decode, pause, seek, completion, replay, preload, crossfade, paused crossfade and manual handoff.")
     } finally { scope.cancel(); player.close(); Files.deleteIfExists(file); Files.deleteIfExists(longFile) }

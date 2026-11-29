@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import ru.dedseckms.music.MainActivity
 import ru.dedseckms.music.MusicApp
 import ru.dedseckms.music.R
@@ -51,6 +52,9 @@ class MusicService : MediaLibraryService() {
     private var artworkJob: Job? = null
     private var prefetchJob: Job? = null
     private var prefetchKey: Pair<String, List<CoverTarget>>? = null
+    private var audioPreloadJob: Job? = null
+    private var audioPreloadKey: String? = null
+    private val audioPreloadMutex = kotlinx.coroutines.sync.Mutex()
     private var transitionId: String? = null
     private var queueWindow: QueueWindow? = null
     private var queueAccount: String? = null
@@ -74,6 +78,7 @@ class MusicService : MediaLibraryService() {
             .build()
         scope.launch { app.contentRatingChanges.collect { (account, song) ->
             if (account != app.credentials.activeId()) return@collect
+            cancelAudioPreload()
             app.playbackSongs["$account:${song.id}"] = song
             if (app.local()?.childMode() == true && !allowed(song) &&
                 ((0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == song.id } ||
@@ -92,7 +97,7 @@ class MusicService : MediaLibraryService() {
         } }
         scope.launch { app.volumeChanges.collect { applyTrackVolume() } }
         player.addListener(object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) { publishNavigation() }
+            override fun onEvents(player: Player, events: Player.Events) { publishNavigation(); prefetchNextAudio() }
             override fun onPlaybackStateChanged(playbackState: Int) { if (playbackState == Player.STATE_ENDED) pauseAtEnd(player) }
             override fun onAudioSessionIdChanged(audioSessionId: Int) { loudness?.release(); loudness = null; applyTrackVolume() }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -125,13 +130,14 @@ class MusicService : MediaLibraryService() {
                 if (isPlaying && !mixActive) hydrateQueue()
             }
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) { prefetchArtwork() }
-            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { prefetchArtwork() }
-            override fun onRepeatModeChanged(repeatMode: Int) { if (mixActive && repeatMode == Player.REPEAT_MODE_ALL) player.repeatMode = Player.REPEAT_MODE_ONE; prefetchArtwork() }
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { cancelAudioPreload(); prefetchArtwork(); prefetchNextAudio() }
+            override fun onRepeatModeChanged(repeatMode: Int) { cancelAudioPreload(); if (mixActive && repeatMode == Player.REPEAT_MODE_ALL) player.repeatMode = Player.REPEAT_MODE_ONE; prefetchArtwork(); prefetchNextAudio() }
         })
         scope.launch {
             val offlineGate = ru.dedseckms.music.data.OfflineListenGate()
             while (true) {
                 delay(1000)
+                prefetchNextAudio()
                 val active = app.credentials.active()
                 val currentSong = player.currentMediaItem?.let(::songFromItem)
                 if (active != null && currentSong != null && player.currentMediaItem?.localConfiguration?.uri?.host == active.accountId &&
@@ -159,6 +165,7 @@ class MusicService : MediaLibraryService() {
 
     private fun resetPlayback() {
         playbackRevision++
+        cancelAudioPreload()
         app.playRequests.clear(); app.playbackSongs.clear()
         artworkJob?.cancel(); prefetchJob?.cancel(); prefetchKey = null
         hydration?.cancel(); mixExtension?.cancel(); extending = false
@@ -183,6 +190,7 @@ class MusicService : MediaLibraryService() {
         if (!player.playWhenReady || player.mediaItemCount == 0) stopSelf()
     }
     override fun onDestroy() {
+        cancelAudioPreload()
         scope.cancel()
         loudness?.release(); loudness = null
         session.release()
@@ -290,6 +298,65 @@ class MusicService : MediaLibraryService() {
         }
     }
 
+    private fun cancelAudioPreload() {
+        audioPreloadJob?.cancel(); audioPreloadJob = null; audioPreloadKey = null
+    }
+
+    private fun prefetchNextAudio() {
+        if (!player.isPlaying || player.repeatMode == Player.REPEAT_MODE_ONE || player.playbackState != Player.STATE_READY) {
+            if (audioPreloadJob?.isActive == true) cancelAudioPreload()
+            return
+        }
+        // Give the current decoder a head start before competing for bandwidth.
+        if (player.totalBufferedDuration < 3_000) return
+        val account = app.credentials.activeId() ?: return
+        val index = player.nextMediaItemIndex
+        if (index !in 0 until player.mediaItemCount || index == player.currentMediaItemIndex) { cancelAudioPreload(); return }
+        val item = player.getMediaItemAt(index)
+        val song = songFromItem(item)?.let { LocalStore(this, account).contentRatedSong(it) } ?: return
+        val uri = item.localConfiguration?.uri ?: return
+        if (uri.scheme != "dedsec" || uri.host != account || !allowed(song)) { cancelAudioPreload(); return }
+        val key = "$playbackRevision:${audioCacheKey(account, song)}"
+        if (key == audioPreloadKey) return
+        cancelAudioPreload()
+        audioPreloadKey = key
+        val revision = playbackRevision
+        audioPreloadJob = scope.launch {
+            audioPreloadMutex.lock()
+            try {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (revision != playbackRevision || account != app.credentials.activeId()) return@launch
+                withContext(Dispatchers.IO) {
+                    val file = LocalStore(this@MusicService, account).audioFile(song.id)
+                    if (file.isFile && file.length() > 0) return@withContext
+                    val source = AccountDataSource(app, preload = true)
+                    kotlinx.coroutines.withTimeout(12_000) {
+                        val cancellation = launch(Dispatchers.Unconfined, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            try { kotlinx.coroutines.awaitCancellation() } finally { source.cancel() }
+                        }
+                        try {
+                            val limit = audioPreloadBytes(song)
+                            source.open(androidx.media3.datasource.DataSpec.Builder().setUri(uri).setLength(limit).build())
+                            val buffer = ByteArray(32 * 1024)
+                            var remaining = limit
+                            while (remaining > 0) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val count = source.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                                if (count < 0) break
+                                remaining -= count
+                            }
+                        } finally {
+                            cancellation.cancel()
+                            source.close()
+                        }
+                    }
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+            catch (_: Exception) { /* Preloading is optional; the playback source can always stream a cache miss. */ }
+            finally { audioPreloadMutex.unlock() }
+        }
+    }
+
     private suspend fun mixSongs(profile: ProfileApi, store: LocalStore, mode: MixMode, mood: MixMood, exclude: List<String> = emptyList()): List<Song> =
         profile.await { radio(mode, mood, store.history(), store.disliked(), exclude, childMode = store.childMode()) }.songs.filter { ContentPolicy.allowed(it, store.childMode()) }
 
@@ -316,6 +383,7 @@ class MusicService : MediaLibraryService() {
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
         override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            cancelAudioPreload()
             val revision = ++playbackRevision
             mixExtension?.cancel(); extending = false
             hydration?.cancel()
@@ -424,6 +492,7 @@ class MusicService : MediaLibraryService() {
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> {
             val profile = app.profileApi(); val store = app.local(); val account = app.credentials.activeId()
             val api = app.api()
+            cancelAudioPreload()
             val revision = ++playbackRevision
             mixExtension?.cancel(); extending = false; hydration?.cancel()
             val wave = mediaItems.any { it.mediaId == "wave" }

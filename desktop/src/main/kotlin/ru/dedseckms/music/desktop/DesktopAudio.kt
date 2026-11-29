@@ -89,6 +89,32 @@ class DesktopAudio(private val scope: CoroutineScope, private val ended: () -> U
         slot.player.controls().stop(); slot.key = ""; slot.warming = false; slot.ready = false
         slot.started = 0; slot.finished = false; slot.paused = false; slot.volume = -1
     }
+    /** Promote the already decoded next track without resolving or reopening its URL. */
+    suspend fun startPrepared(key: String): Boolean {
+        val version = generation
+        return withContext(audioThread) {
+            if (closed || version != generation) false else promotePrepared(key)
+        }
+    }
+    private fun promotePrepared(key: String): Boolean {
+        val candidate = spare ?: return false
+        val transition = fade
+        if (key.isNotEmpty() && active?.key == key && transition != null && transition.to === active) {
+            generation++; transition.from.let(::reset); fade = null; next = null
+            active?.let { applyVolume(it, 1.0) }; suspendedAt = 0
+            return true
+        }
+        val status = candidate.player.status().state().name
+        if (key.isEmpty() || candidate.key != key || (!candidate.ready && !candidate.warming && status != "PAUSED") ||
+            status in setOf("ERROR", "ENDED")) return false
+        generation++
+        val old = active ?: return false
+        reset(old); active = candidate; spare = old; fade = null; next = null; suspendedAt = 0
+        candidate.ready = false; candidate.warming = false; candidate.started = 0; candidate.paused = false; candidate.finished = false
+        candidate.player.audio().setVolume(0); candidate.volume = 0; candidate.player.controls().setPause(false)
+        mutable.value = AudioState(buffering = true)
+        return true
+    }
     suspend fun start(uri: String, key: String = "") {
         val version = ++generation; mutable.value = AudioState(buffering = true)
         withContext(audioThread) {
@@ -96,15 +122,10 @@ class DesktopAudio(private val scope: CoroutineScope, private val ended: () -> U
             ensureEngine(); suspendedAt = 0
             fade?.let { transition -> if (transition.from !== active) reset(transition.from) }
             fade = null; next = null
-            val candidate = spare!!
-            if (key.isNotEmpty() && candidate.ready && candidate.key == key) {
-                val old = active!!; reset(old); active = candidate; spare = old
-                candidate.ready = false; candidate.started = 0; candidate.paused = false; candidate.finished = false
-                candidate.player.audio().setVolume(0); candidate.player.controls().setPause(false)
-            } else {
-                reset(candidate); val slot = active!!; reset(slot); slot.key = key
+            if (!promotePrepared(key)) {
+                reset(spare!!); val slot = active!!; reset(slot); slot.key = key
                 slot.player.audio().setVolume(0)
-                check(slot.player.media().play(uri, ":network-caching=1200", ":no-video")) { "Не удалось открыть аудиофайл" }
+                check(slot.player.media().play(uri, ":network-caching=4000", ":no-video")) { "Не удалось открыть аудиофайл" }
                 slot.player.audio().setVolume(0)
             }
         }
@@ -122,7 +143,7 @@ class DesktopAudio(private val scope: CoroutineScope, private val ended: () -> U
         val target = next ?: return; val slot = spare ?: return
         reset(slot); slot.key = target.key; slot.warming = true; next = null
         slot.player.audio().setVolume(0)
-        if (!slot.player.media().play(target.uri, ":network-caching=1200", ":no-video")) reset(slot)
+        if (!slot.player.media().play(target.uri, ":network-caching=4000", ":no-video")) reset(slot)
         else slot.player.audio().setVolume(0)
     }
     fun clearNext() { scope.launch(audioThread) { next = null; if (fade == null) spare?.let(::reset) } }
