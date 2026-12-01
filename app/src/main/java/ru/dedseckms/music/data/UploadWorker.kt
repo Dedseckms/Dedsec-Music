@@ -49,7 +49,11 @@ class UploadWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                 "duration" to tags.third, "uploadedAt" to System.currentTimeMillis(), "scanRequested" to requested))
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
-            val message = if (error is UploadRejected || (error is java.io.IOException && error.message?.startsWith("Нет доступа") == true)) error.message
+            if (retryBusyUpload(error, runAttemptCount)) {
+                setProgress(workDataOf("progress" to 0, "name" to name, "waitingForServer" to true))
+                return@withContext Result.retry()
+            }
+            val message = if (error is UploadBusy) "Загрузчик всё ещё занят. Повтори отправку позже" else if (error is UploadRejected || (error is java.io.IOException && error.message?.startsWith("Нет доступа") == true)) error.message
                 else "Не удалось загрузить файл. Проверь соединение и нет ли файла с таким именем"
             Result.failure(workDataOf("name" to name, "error" to message))
         }

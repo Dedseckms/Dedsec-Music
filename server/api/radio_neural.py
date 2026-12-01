@@ -111,7 +111,9 @@ class Cache:
                 row=known.get(key)
                 if row and row[0]==signature and row[1]==MODEL and row[3] is not None:continue
                 if row and now-row[2]<300:continue
-                if self.slot is not None and not self.slot.acquire(blocking=False):return None
+                if self.slot is not None:
+                    from audio import acquire_background
+                    if not acquire_background(self.slot):return None
                 self.last_lease=now
                 try:
                     raw=(extractor or self.extract)(song)

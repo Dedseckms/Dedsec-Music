@@ -217,7 +217,8 @@ class Manager:
             self._item(job,key,outcome=old if old in ('downloaded','skipped') else 'skipped',bytes=cached['bytes'],error=None)
             return
         # One audio transfer/validator at a time, shared with manual uploads.
-        while not audio.UPLOAD.acquire(timeout=1):check_cancel(event)
+        while not audio.acquire_background(audio.UPLOAD):
+            check_cancel(event);event.wait(1)
         temporary=self.staging/('import-'+uuid.uuid4().hex+'.pending')
         try:
             check_cancel(event);source.check_space(self.staging,audio.MAX_BYTES)

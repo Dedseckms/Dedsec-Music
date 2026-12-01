@@ -26,8 +26,7 @@ def native_upload(identity,query,chunks,library,staging,validator=None):
     """One common publication path for legacy API and same-origin requests."""
     if admin_api.SERVICE:admin_api.SERVICE.identity(identity)
     name=audio.filename(query)
-    if not audio.UPLOAD.acquire(blocking=False):raise audio.Rejected(429)
-    try:
+    with audio.manual_slot():
         folder=library/'uploads'/str(uuid.uuid5(uuid.NAMESPACE_URL,identity['id']))
         for directory in (library/'uploads',folder):
             directory.mkdir(mode=0o700,exist_ok=True);fd=audio.safe_directory(directory);os.close(fd)
@@ -41,7 +40,6 @@ def native_upload(identity,query,chunks,library,staging,validator=None):
         size,seconds=audio.receive(chunks,staging,folder,name,validator=validate,identifier=publication)
         if admin_api.SERVICE:admin_api.SERVICE.record(identity,folder/publication/name,name,size)
         return {'status':'accepted','name':name,'bytes':size,'duration':seconds}
-    finally:audio.UPLOAD.release()
 
 
 def configure(upload,lyrics):
