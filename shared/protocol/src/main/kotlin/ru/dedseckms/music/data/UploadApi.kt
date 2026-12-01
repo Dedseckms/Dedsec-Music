@@ -68,6 +68,7 @@ class UploadApi(private val credentials: Credentials, private val client: OkHttp
         val url = path("api/resources").addQueryParameter("source", "Uploads")
             .addQueryParameter("path", "/$safe").addQueryParameter("override", "false").build()
         client.newCall(authorized(url).post(body).build()).execute().use { response ->
+            if (response.code == 429) throw UploadBusy()
             if (response.code == 413) throw UploadRejected("Файл больше 100 МБ")
             if (response.code == 415) throw UploadRejected("Нужен настоящий аудиофайл без видео")
             if (response.code == 422) throw UploadRejected("Аудиофайл не прошёл проверку. Предел — 20 минут")

@@ -187,7 +187,17 @@ class ProfileApi(private val credentials: Credentials, client: okhttp3.OkHttpCli
         }
         val url = endpoint("dedsec/profile/v1/uploads").newBuilder().addQueryParameter("path", "/$safe").build()
         execute(Request.Builder().url(url).header("Authorization", "Bearer $token").post(body).build(), upload = true).use {
-            if (!it.isSuccessful) throw UploadRejected(when (it.code) { 401, 403 -> "Нет доступа к загрузке. Войди в музыкальный аккаунт заново"; 413 -> "Файл больше 100 МБ"; 415, 422 -> "Нужен аудиофайл до 20 минут"; 404 -> "Обнови серверное дополнение для единого входа"; else -> "Не удалось загрузить файл. Проверь результат перед повтором" })
+            if (it.code == 429) throw UploadBusy()
+            if (!it.isSuccessful) throw UploadRejected(when (it.code) {
+                401, 403 -> "Нет доступа к загрузке. Войди в музыкальный аккаунт заново"
+                409 -> "Файл с таким именем уже есть. Проверь библиотеку перед повтором"
+                413 -> "Файл больше 100 МБ"
+                415 -> "Нужен настоящий аудиофайл без видео"
+                422 -> "Не удалось проверить аудио. Предел — 20 минут"
+                507 -> "На сервере недостаточно свободного места"
+                404 -> "Обнови серверное дополнение для единого входа"
+                else -> "Не удалось загрузить файл. Проверь результат перед повтором"
+            })
         }
     }
     fun upload(bytes: ByteArray): AccountProfile {

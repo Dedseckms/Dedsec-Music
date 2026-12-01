@@ -139,7 +139,9 @@ class Index:
             stamp=signature(song,physical)
             if row and row[0]==stamp and (not row[1] or time.time()-row[2]<86400):
                 self.next_validation[key]=time.monotonic()+300;continue
-            if self.slot is not None and not self.slot.acquire(blocking=False):return False
+            if self.slot is not None:
+                from audio import acquire_background
+                if not acquire_background(self.slot):return False
             value=None;error=0
             try:
                 value=extractor(physical[0],song['duration'],self.folder)

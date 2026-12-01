@@ -33,6 +33,9 @@ MAX_SECONDS = 1200
 RESERVE = 10 * 2**30
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 UPLOAD = threading.BoundedSemaphore(1)
+MANUAL_ADMISSION = threading.BoundedSemaphore(2)
+MANUAL_STATE = threading.Lock()
+MANUAL_WAITERS = 0
 FORMATS = "mp3,mov,aac,flac,ogg,wav,aiff,asf"
 EXTENSIONS = {"mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "aiff", "wma"}
 
@@ -40,6 +43,31 @@ EXTENSIONS = {"mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "aiff", "wma"}
 class Rejected(Exception):
     def __init__(self, status):
         self.status = status
+
+
+@contextlib.contextmanager
+def manual_slot(timeout=8):
+    """Bound manual transfers to two admitted requests and wait briefly for the shared gate."""
+    global MANUAL_WAITERS
+    if not MANUAL_ADMISSION.acquire(blocking=False):raise Rejected(429)
+    acquired=False;waiting=True
+    with MANUAL_STATE:MANUAL_WAITERS+=1
+    try:
+        acquired=UPLOAD.acquire(timeout=timeout)
+        with MANUAL_STATE:MANUAL_WAITERS-=1;waiting=False
+        if not acquired:raise Rejected(429)
+        yield
+    finally:
+        if waiting:
+            with MANUAL_STATE:MANUAL_WAITERS-=1
+        if acquired:UPLOAD.release()
+        MANUAL_ADMISSION.release()
+
+
+def acquire_background(slot):
+    """Background work yields to registered manual requests without holding the gate while waiting."""
+    with MANUAL_STATE:
+        return not MANUAL_WAITERS and slot.acquire(blocking=False)
 
 
 def filename(query, allow_folders=False):

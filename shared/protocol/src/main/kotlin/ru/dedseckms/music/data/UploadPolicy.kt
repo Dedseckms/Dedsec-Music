@@ -2,7 +2,12 @@ package ru.dedseckms.music.data
 
 import java.io.IOException
 
-class UploadRejected(message: String) : IOException(message)
+open class UploadRejected(message: String) : IOException(message)
+
+/** Only an explicit pre-publication busy response is safe to retry automatically. */
+class UploadBusy : UploadRejected("Загрузчик занят. Файл остаётся в очереди")
+
+fun retryBusyUpload(error: Exception, attempt: Int): Boolean = error is UploadBusy && attempt < 5
 
 /** Mirrors server limits for early feedback; the server must validate untrusted uploads independently. */
 object UploadPolicy {
