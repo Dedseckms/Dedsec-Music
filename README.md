@@ -4,7 +4,8 @@
   <p><strong>Музыка живёт на твоём сервере. Плейлисты, настроение и оформление — твои.</strong></p>
 
   <p>
-    <a href="https://github.com/Dedseckms/Dedsec-Music/releases/latest"><img alt="Скачать" src="https://img.shields.io/badge/Скачать-Android_и_Windows-A8C7FA?style=for-the-badge&amp;labelColor=182231" /></a>
+    <a href="https://github.com/Dedseckms/Dedsec-Music/releases/download/v0.7.10/DedSec-Music-0.7.10.apk"><img alt="Скачать для Android" src="https://img.shields.io/badge/Скачать-Android-A8C7FA?style=for-the-badge&amp;labelColor=182231" /></a>
+    <a href="https://github.com/Dedseckms/Dedsec-Music/releases/download/v0.7.9/DedSec-Music-0.4.8-windows-x64-setup.exe"><img alt="Скачать для Windows" src="https://img.shields.io/badge/Скачать-Windows-A8C7FA?style=for-the-badge&amp;labelColor=182231" /></a>
   </p>
 
   <p>
@@ -22,7 +23,7 @@
 
 DedSec Music — открытый музыкальный клиент для Android и Windows. Подключи Navidrome, собери любимую коллекцию и слушай её дома, в дороге и без интернета. На одном сервере можно жить с друзьями: аудиотека общая, а плейлисты и избранное у каждого свои.
 
-[**Android и Windows →**](https://github.com/Dedseckms/Dedsec-Music/releases/latest) · [**iPhone Preview →**](https://github.com/Dedseckms/Dedsec-Music/releases/tag/ios-v0.1.3). iPhone устанавливается через [AltStore с Windows](docs/IPHONE.md); macOS — в [плане развития](docs/MULTIPLATFORM.md).
+[**Android 0.7.10 (APK) →**](https://github.com/Dedseckms/Dedsec-Music/releases/download/v0.7.10/DedSec-Music-0.7.10.apk) · [**Windows 0.4.8 (установщик x64) →**](https://github.com/Dedseckms/Dedsec-Music/releases/download/v0.7.9/DedSec-Music-0.4.8-windows-x64-setup.exe) ([ZIP и контрольные суммы](https://github.com/Dedseckms/Dedsec-Music/releases/tag/v0.7.9)) · [**iPhone Preview →**](https://github.com/Dedseckms/Dedsec-Music/releases/tag/ios-v0.1.3). iPhone устанавливается через [AltStore с Windows](docs/IPHONE.md); macOS — в [плане развития](docs/MULTIPLATFORM.md).
 
 ## Интерфейс
 
@@ -64,7 +65,7 @@ DedSec Music — открытый музыкальный клиент для And
 
 ## С чего начать
 
-1. Есть Navidrome? [Скачай клиент](https://github.com/Dedseckms/Dedsec-Music/releases/latest) или [собери из исходников](docs/BUILDING.md), введи HTTPS-адрес сервера, логин и пароль.
+1. Есть Navidrome? Скачай клиент для [Android](https://github.com/Dedseckms/Dedsec-Music/releases/download/v0.7.10/DedSec-Music-0.7.10.apk) / [Windows](https://github.com/Dedseckms/Dedsec-Music/releases/download/v0.7.9/DedSec-Music-0.4.8-windows-x64-setup.exe) или [собери из исходников](docs/BUILDING.md), введи HTTPS-адрес сервера, логин и пароль.
 2. Нужен весь комплект? Разверни [сервер с пошаговыми скриптами](server/README.md).
 3. Хочешь забрать свою коллекцию? Во вкладке **«Добавить»** открой карточку **«Из Яндекс Музыки»**. [Где получить токен →](docs/YANDEX_IMPORT.md#получить-токен)
 
